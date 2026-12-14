@@ -5,6 +5,7 @@
 [![Release v0.4.0](https://img.shields.io/github/v/release/sorark-labs/sorark?label=Release&color=brightgreen)](https://github.com/sorark-labs/sorark/releases/tag/v0.4.0)
 [![Rust 1.87+ (2024 Edition)](https://img.shields.io/badge/Rust-1.87%2B_(2024_Edition)-orange.svg)](https://www.rust-lang.org/)
 [![Stellar Soroban SEP-0048](https://img.shields.io/badge/Stellar-Soroban_SEP--0048_XDR-blue.svg)](https://developers.stellar.org/)
+[![Drips Stellar Wave](https://img.shields.io/badge/Drips_Wave-Stellar_Ecosystem-7047EB.svg)](https://www.drips.network/wave/stellar)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-green.svg)](./LICENSE)
 
 **SORARK** (`sorark`) is a static analysis, **State Archival** verification, and **in-place WASM upgrade compatibility** engine built specifically for **Stellar Soroban** smart contracts.
@@ -307,8 +308,8 @@ env.storage().persistent().set(&DataKey::Order(id), &order);
 
 * **Internal Architecture:** Read [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) for a deep dive into the two-pass AST engine, SEP-0048 XDR decoder, and `ContractModule` intermediate representation.
 * **Ecosystem Benchmarks:** Read [`docs/BENCHMARKS.md`](./docs/BENCHMARKS.md) for real-world static analysis results and timing across all 36 official [`stellar/soroban-examples`](https://github.com/stellar/soroban-examples) contract workspaces.
-* **Roadmap:** Browse [`ROADMAP.md`](./ROADMAP.md) for completed and upcoming milestones (`v0.2.0` – `v0.4.0`).
-* **Contributing:** Read [`CONTRIBUTING.md`](./CONTRIBUTING.md) for local setup, Rust 2024 coding standards, and step-by-step instructions on adding a new `AstRule` or `DiffRule` in its own isolated module.
+* **Roadmap:** Browse [`ROADMAP.md`](./ROADMAP.md) for completed releases (`v0.2.0` – `v0.4.0`) and upcoming milestones (`v0.5.0` – `v1.0.0`).
+* **Contributing & Stellar Wave:** Read [`CONTRIBUTING.md`](./CONTRIBUTING.md) for local setup, Rust 2024 coding standards, and step-by-step instructions on adding a new `AstRule` or `DiffRule` in its own isolated module. SORARK is an approved participant in the **[Drips Stellar Wave Program](https://www.drips.network/wave/stellar)**.
 
 ## License
 
