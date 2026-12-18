@@ -4,6 +4,7 @@ use std::process::Command;
 use stellar_xdr::{
     ScSpecEntry, ScSpecTypeDef, ScSpecUdtStructFieldV0, ScSpecUdtStructV0, StringM, VecM,
 };
+use tempfile;
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -336,5 +337,263 @@ fn cli_diff_supports_git_revisions_end_to_end() {
     assert!(
         stdout.contains("ARK-DIFF-001"),
         "Expected ARK-DIFF-001 from git revision diff, got: {stdout}"
+    );
+}
+
+// Issue #24: --profile flag for `sorark init`
+#[test]
+fn cli_init_profile_balanced_emits_default_template() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out_path = tmp.path().join("sorark.toml");
+
+    let status = Command::new(sorark_bin())
+        .args([
+            "init",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--profile",
+            "balanced",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let content = std::fs::read_to_string(&out_path).unwrap();
+    assert!(
+        content.contains("fail_on_warnings = false"),
+        "balanced template should have fail_on_warnings = false: {content}"
+    );
+    assert!(
+        !content.contains("fail_on_warnings = true"),
+        "balanced template should not have fail_on_warnings = true: {content}"
+    );
+}
+
+#[test]
+fn cli_init_profile_strict_emits_strict_template() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out_path = tmp.path().join("sorark.toml");
+
+    let status = Command::new(sorark_bin())
+        .args([
+            "init",
+            "--output",
+            out_path.to_str().unwrap(),
+            "--profile",
+            "strict",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let content = std::fs::read_to_string(&out_path).unwrap();
+    assert!(
+        content.contains("fail_on_warnings = true"),
+        "strict template should have fail_on_warnings = true: {content}"
+    );
+    assert!(
+        content.contains("[rules.ARK-STOR-002]"),
+        "strict template should contain ARK-STOR-002 rule override: {content}"
+    );
+    assert!(
+        content.contains("[rules.ARK-STOR-006]"),
+        "strict template should contain ARK-STOR-006 rule override: {content}"
+    );
+}
+
+// Issue #25: --exclude flag for `sorark lint`
+#[test]
+fn cli_lint_exclude_skips_matching_subdirectory() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Create a subdir with a file containing a known bad pattern
+    let excluded_dir = tmp.path().join("bad_subdir");
+    std::fs::create_dir_all(&excluded_dir).unwrap();
+    std::fs::write(
+        excluded_dir.join("lib.rs"),
+        r#"
+        use soroban_sdk::{contracttype, Env};
+        #[contracttype]
+        pub enum DataKey { Counter }
+        pub fn store(env: Env) {
+            env.storage().instance().set(&DataKey::Counter, &0u64);
+        }
+        "#,
+    )
+    .unwrap();
+
+    // Without --exclude the scan includes the subdir and may produce diagnostics;
+    // with --exclude bad_subdir it should return 0 (the subdir is skipped).
+    let excl_out = Command::new(sorark_bin())
+        .args([
+            "lint",
+            tmp.path().to_str().unwrap(),
+            "--exclude",
+            "bad_subdir",
+        ])
+        .output()
+        .unwrap();
+    // Exit 0 because the offending directory was excluded
+    assert_eq!(
+        excl_out.status.code(),
+        Some(0),
+        "expected clean exit when offending dir is excluded: {}",
+        String::from_utf8_lossy(&excl_out.stdout)
+    );
+}
+
+// Issue #26: --fail-on-severity global flag
+#[test]
+fn cli_fail_on_severity_info_exits_nonzero_on_any_diagnostic() {
+    let example_dir = workspace_root().join("examples/vulnerable-vault");
+
+    let out = Command::new(sorark_bin())
+        .args([
+            "--fail-on-severity",
+            "info",
+            "lint",
+            example_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "--fail-on-severity info should exit 1 when diagnostics exist: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn cli_fail_on_severity_warning_behaves_like_deny_warnings() {
+    let example_dir = workspace_root().join("examples/vulnerable-vault");
+
+    let deny_out = Command::new(sorark_bin())
+        .args(["--deny-warnings", "lint", example_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    let sev_out = Command::new(sorark_bin())
+        .args([
+            "--fail-on-severity",
+            "warning",
+            "lint",
+            example_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        deny_out.status.code(),
+        sev_out.status.code(),
+        "--fail-on-severity warning and --deny-warnings should produce the same exit code"
+    );
+}
+
+#[test]
+fn cli_deny_warnings_flag_still_works() {
+    let example_dir = workspace_root().join("examples/vulnerable-vault");
+
+    let out = Command::new(sorark_bin())
+        .args(["--deny-warnings", "lint", example_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "--deny-warnings should exit 1 when warnings exist: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+// Issue #27: WASM metrics in `sorark inspect --format markdown`
+#[test]
+fn cli_inspect_markdown_surfaces_wasm_metrics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wasm_path = tmp.path().join("test.wasm");
+
+    let spec_entry = ScSpecEntry::UdtStructV0(ScSpecUdtStructV0 {
+        doc: StringM::default(),
+        lib: StringM::default(),
+        name: StringM::try_from("Vault").unwrap(),
+        fields: VecM::try_from(vec![ScSpecUdtStructFieldV0 {
+            doc: StringM::default(),
+            name: StringM::try_from("balance").unwrap(),
+            type_: ScSpecTypeDef::I128,
+        }])
+        .unwrap(),
+    });
+
+    std::fs::write(
+        &wasm_path,
+        encode_soroban_wasm_with_specs(22, &[spec_entry]).unwrap(),
+    )
+    .unwrap();
+
+    let md_out = Command::new(sorark_bin())
+        .args([
+            "inspect",
+            wasm_path.to_str().unwrap(),
+            "--format",
+            "markdown",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(md_out.status.code(), Some(0));
+    let md = String::from_utf8_lossy(&md_out.stdout);
+
+    assert!(
+        md.contains("Initial Memory Pages"),
+        "markdown inspect should contain 'Initial Memory Pages': {md}"
+    );
+    assert!(
+        md.contains("**Exports**"),
+        "markdown inspect should contain '**Exports**': {md}"
+    );
+    assert!(
+        md.contains("**Host Imports**"),
+        "markdown inspect should contain '**Host Imports**': {md}"
+    );
+}
+
+#[test]
+fn cli_inspect_text_surfaces_wasm_metrics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wasm_path = tmp.path().join("test2.wasm");
+
+    let spec_entry = ScSpecEntry::UdtStructV0(ScSpecUdtStructV0 {
+        doc: StringM::default(),
+        lib: StringM::default(),
+        name: StringM::try_from("Token").unwrap(),
+        fields: VecM::try_from(vec![ScSpecUdtStructFieldV0 {
+            doc: StringM::default(),
+            name: StringM::try_from("amount").unwrap(),
+            type_: ScSpecTypeDef::U64,
+        }])
+        .unwrap(),
+    });
+
+    std::fs::write(
+        &wasm_path,
+        encode_soroban_wasm_with_specs(22, &[spec_entry]).unwrap(),
+    )
+    .unwrap();
+
+    let txt_out = Command::new(sorark_bin())
+        .args(["inspect", wasm_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(txt_out.status.code(), Some(0));
+    let txt = String::from_utf8_lossy(&txt_out.stdout);
+
+    assert!(
+        txt.contains("Initial Memory Pages:"),
+        "text inspect should contain 'Initial Memory Pages:': {txt}"
+    );
+    assert!(
+        txt.contains("Exports:"),
+        "text inspect should contain 'Exports:': {txt}"
+    );
+    assert!(
+        txt.contains("Host Imports:"),
+        "text inspect should contain 'Host Imports:': {txt}"
     );
 }

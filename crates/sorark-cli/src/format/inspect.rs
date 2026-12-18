@@ -70,6 +70,26 @@ pub(super) fn render_wasm_inspection_markdown(report: &WasmInspectionReport) -> 
         "| **Exported Entrypoints (`ScSpecFunctionV0`)** | `{}` |",
         report.module.functions.len()
     );
+    let _ = writeln!(
+        out,
+        "| **Initial Memory Pages** | `{}` |",
+        report
+            .metrics
+            .initial_memory_pages
+            .map_or_else(|| "unknown".to_string(), |p| p.to_string())
+    );
+    let _ = writeln!(out, "| **Exports** | `{}` |", report.metrics.export_count);
+    let _ = writeln!(
+        out,
+        "| **Host Imports** | `{}` |",
+        report.metrics.import_count
+    );
+    if let Some(ref rustc) = report.metrics.rustc_version {
+        let _ = writeln!(out, "| **Rustc** | `{rustc}` |");
+    }
+    if let Some(ref soroban_env) = report.metrics.rs_soroban_env_version {
+        let _ = writeln!(out, "| **Soroban Env** | `{soroban_env}` |");
+    }
 
     if !report.module.structs.is_empty() {
         out.push_str("\n### `#[contracttype]` Named Structs (`ScMap`)\n\n");
@@ -186,6 +206,22 @@ fn append_header(out: &mut String, report: &WasmInspectionReport) {
         report.metrics.has_contractenvmetav0,
         report.metrics.has_contractmetav0
     );
+    let _ = writeln!(
+        out,
+        "Initial Memory Pages: {}",
+        report
+            .metrics
+            .initial_memory_pages
+            .map_or_else(|| "unknown".to_string(), |p| p.to_string())
+    );
+    let _ = writeln!(out, "Exports:              {}", report.metrics.export_count);
+    let _ = writeln!(out, "Host Imports:         {}", report.metrics.import_count);
+    if let Some(ref rustc) = report.metrics.rustc_version {
+        let _ = writeln!(out, "Rustc:                {rustc}");
+    }
+    if let Some(ref soroban_env) = report.metrics.rs_soroban_env_version {
+        let _ = writeln!(out, "Soroban Env:          {soroban_env}");
+    }
 }
 
 /// Appends decoded `#[contracttype]` named structs (`ScMap`).
