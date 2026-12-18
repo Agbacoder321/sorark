@@ -1,6 +1,6 @@
 //! Execution handlers for each `sorark` CLI subcommand (`lint`, `diff`, `inspect`, `rules`, `init`).
 
-use crate::cli::{Cli, Commands};
+use crate::cli::{Cli, Commands, FailOnSeverity, InitProfile};
 use crate::format::{
     OutputFormat, render_diagnostics, render_rule_catalog, render_rule_explanation,
     render_wasm_inspection,
@@ -25,6 +25,7 @@ struct LintOptions<'a> {
     min_severity: Option<Severity>,
     verify_sep41: bool,
     suggest_patch: bool,
+    extra_excludes: &'a [String],
 }
 
 /// Options passed to `sorark diff`.
@@ -41,7 +42,19 @@ struct DiffOptions<'a> {
 /// Dispatches the parsed [`Cli`] arguments to the selected subcommand handler.
 pub fn execute(cli: Cli) -> Result<ExitCode> {
     let mut config = load_config(cli.config.as_deref())?;
-    if cli.deny_warnings {
+
+    // --deny-warnings is shorthand for --fail-on-severity warning
+    let fail_on_severity = if cli.deny_warnings {
+        Some(FailOnSeverity::Warning)
+    } else {
+        cli.fail_on_severity.clone()
+    };
+
+    // Keep config.fail_on_warnings in sync for backwards-compatible internal use
+    if matches!(
+        fail_on_severity,
+        Some(FailOnSeverity::Warning) | Some(FailOnSeverity::Info)
+    ) {
         config.fail_on_warnings = true;
     }
 
@@ -53,6 +66,7 @@ pub fn execute(cli: Cli) -> Result<ExitCode> {
             min_severity,
             sep41,
             suggest_patch,
+            exclude,
         } => run_lint(
             &LintOptions {
                 path: &path,
@@ -61,8 +75,10 @@ pub fn execute(cli: Cli) -> Result<ExitCode> {
                 min_severity,
                 verify_sep41: sep41,
                 suggest_patch,
+                extra_excludes: &exclude,
             },
             &config,
+            fail_on_severity.as_ref(),
         ),
         Commands::Diff {
             old,
@@ -83,25 +99,42 @@ pub fn execute(cli: Cli) -> Result<ExitCode> {
                 min_severity,
             },
             &config,
+            fail_on_severity.as_ref(),
         ),
-        Commands::Inspect { wasm, format } => run_inspect(&wasm, format, &config),
+        Commands::Inspect { wasm, format } => {
+            run_inspect(&wasm, format, &config, fail_on_severity.as_ref())
+        }
         Commands::Rules { format, explain } => run_rules(format, explain.as_deref()),
-        Commands::Init { output, force } => run_init(&output, force),
+        Commands::Init {
+            output,
+            force,
+            profile,
+        } => run_init(&output, force, &profile),
     }
 }
 
 /// Executes `sorark lint` against either a compiled `.wasm` file or a Rust source path.
-fn run_lint(opts: &LintOptions<'_>, config: &SorarkConfig) -> Result<ExitCode> {
+fn run_lint(
+    opts: &LintOptions<'_>,
+    config: &SorarkConfig,
+    fail_on_severity: Option<&FailOnSeverity>,
+) -> Result<ExitCode> {
+    // Build an effective config with any CLI --exclude values appended
+    let mut effective_config = config.clone();
+    effective_config
+        .exclude_paths
+        .extend_from_slice(opts.extra_excludes);
+
     let (module, mut diagnostics) = if is_wasm_path(opts.path) {
-        let report = inspect_wasm_file(opts.path, config)?;
+        let report = inspect_wasm_file(opts.path, &effective_config)?;
         (report.module, report.diagnostics)
     } else {
-        let report = scan_rust_path(opts.path, config)?;
+        let report = scan_rust_path(opts.path, &effective_config)?;
         (report.context.module, report.diagnostics)
     };
 
     if opts.verify_sep41 {
-        diagnostics.extend(check_sep41_conformance(&module, config));
+        diagnostics.extend(check_sep41_conformance(&module, &effective_config));
     }
 
     if let Some(filter) = opts.rule_filter {
@@ -121,14 +154,18 @@ fn run_lint(opts: &LintOptions<'_>, config: &SorarkConfig) -> Result<ExitCode> {
         }
     }
 
-    Ok(exit_code_for_diagnostics(
+    Ok(exit_code_for_diagnostics_with_severity(
         &diagnostics,
-        config.fail_on_warnings,
+        fail_on_severity,
     ))
 }
 
 /// Executes `sorark diff` between a baseline (`--old` or `--old-rev`) and candidate (`--new` or `--new-rev`) contract.
-fn run_diff(opts: &DiffOptions<'_>, config: &SorarkConfig) -> Result<ExitCode> {
+fn run_diff(
+    opts: &DiffOptions<'_>,
+    config: &SorarkConfig,
+    fail_on_severity: Option<&FailOnSeverity>,
+) -> Result<ExitCode> {
     let (old_module, new_module) = match (opts.old, opts.new, opts.old_rev, opts.new_rev) {
         (Some(old_path), Some(new_path), None, None) => {
             let old_mod = load_contract_module(old_path, config).with_context(|| {
@@ -170,9 +207,9 @@ fn run_diff(opts: &DiffOptions<'_>, config: &SorarkConfig) -> Result<ExitCode> {
 
     let rendered = render_diagnostics(&diff_report.diagnostics, opts.format)?;
     print!("{rendered}");
-    Ok(exit_code_for_diagnostics(
+    Ok(exit_code_for_diagnostics_with_severity(
         &diff_report.diagnostics,
-        config.fail_on_warnings,
+        fail_on_severity,
     ))
 }
 
@@ -270,13 +307,18 @@ fn extract_first_arg_from_set_snippet(snippet: &str) -> Option<&str> {
 }
 
 /// Executes `sorark inspect` on a compiled `.wasm` binary.
-fn run_inspect(wasm: &Path, format: OutputFormat, config: &SorarkConfig) -> Result<ExitCode> {
+fn run_inspect(
+    wasm: &Path,
+    format: OutputFormat,
+    config: &SorarkConfig,
+    fail_on_severity: Option<&FailOnSeverity>,
+) -> Result<ExitCode> {
     let report = inspect_wasm_file(wasm, config)?;
     let rendered = render_wasm_inspection(&report, format)?;
     print!("{rendered}");
-    Ok(exit_code_for_diagnostics(
+    Ok(exit_code_for_diagnostics_with_severity(
         &report.diagnostics,
-        config.fail_on_warnings,
+        fail_on_severity,
     ))
 }
 
@@ -300,14 +342,18 @@ fn run_rules(format: OutputFormat, explain_rule_id: Option<&str>) -> Result<Exit
 }
 
 /// Executes `sorark init` to generate a documented `sorark.toml` configuration file.
-fn run_init(output: &Path, force: bool) -> Result<ExitCode> {
+fn run_init(output: &Path, force: bool, profile: &InitProfile) -> Result<ExitCode> {
     if output.exists() && !force {
         bail!(
             "Configuration file `{}` already exists. Pass `--force` to overwrite it.",
             output.display()
         );
     }
-    std::fs::write(output, SorarkConfig::default_toml_template())
+    let template = match profile {
+        InitProfile::Strict => SorarkConfig::strict_toml_template(),
+        InitProfile::Balanced => SorarkConfig::default_toml_template(),
+    };
+    std::fs::write(output, template)
         .with_context(|| format!("Failed to write `{}`", output.display()))?;
     println!("Created SORARK configuration at `{}`", output.display());
     Ok(ExitCode::SUCCESS)
@@ -342,11 +388,24 @@ fn load_contract_module(path: &Path, config: &SorarkConfig) -> Result<ContractMo
     }
 }
 
-/// Computes the process [`ExitCode`] (`0` when clean, `1` when blocking diagnostics exist).
-fn exit_code_for_diagnostics(diagnostics: &[Diagnostic], fail_on_warnings: bool) -> ExitCode {
-    let has_failure = diagnostics.iter().any(|d| {
-        d.severity == Severity::Error || (fail_on_warnings && d.severity == Severity::Warning)
-    });
+/// Computes the process [`ExitCode`] using an optional [`FailOnSeverity`] threshold.
+///
+/// When `threshold` is `None` the default behaviour applies: exit 1 on any `error`-level
+/// diagnostic.  When a threshold is provided, exit 1 if any diagnostic is at or above that
+/// level.  `--deny-warnings` is treated as `--fail-on-severity warning` by the caller before
+/// this function is reached.
+fn exit_code_for_diagnostics_with_severity(
+    diagnostics: &[Diagnostic],
+    threshold: Option<&FailOnSeverity>,
+) -> ExitCode {
+    let has_failure = match threshold {
+        None => diagnostics.iter().any(|d| d.severity == Severity::Error),
+        Some(FailOnSeverity::Info) => !diagnostics.is_empty(),
+        Some(FailOnSeverity::Warning) => {
+            diagnostics.iter().any(|d| d.severity >= Severity::Warning)
+        }
+        Some(FailOnSeverity::Error) => diagnostics.iter().any(|d| d.severity == Severity::Error),
+    };
     if has_failure {
         ExitCode::from(1)
     } else {

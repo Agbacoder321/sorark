@@ -204,4 +204,65 @@ exclude_paths = ["target", ".git"]
 # severity = "error"
 "#
     }
+
+    /// Generates a strict `sorark.toml` template suitable for high-assurance CI pipelines.
+    ///
+    /// Enables `fail_on_warnings` and upgrades `ARK-STOR-002` (missing `extend_ttl`) and
+    /// `ARK-STOR-006` (temporary-storage exploit pattern) to `"error"` severity.
+    #[must_use]
+    pub fn strict_toml_template() -> &'static str {
+        r#"# SORARK Configuration (sorark.toml) - Strict Profile
+# Treat all warnings as errors and elevate key storage rules to error severity.
+
+# Minimum persistent/instance TTL in ledgers (Mainnet default: 4096 ledgers / ~5.6 hours)
+min_persistent_ttl = 4096
+
+# Minimum temporary entry TTL in ledgers (Mainnet default: 16 ledgers / ~80 seconds)
+min_temp_ttl = 16
+
+# Maximum entry TTL in ledgers (Mainnet default: 3,110,400 ledgers / ~180 days)
+max_entry_ttl = 3110400
+
+# Compiled WASM size thresholds in bytes (48 KiB warning, 64 KiB hard limit)
+wasm_warn_bytes = 49152
+wasm_max_bytes = 65536
+
+# Fail on any warning in CI
+fail_on_warnings = true
+
+# Disable specific rule IDs if needed (e.g. ["ARK-UPG-002"])
+disabled_rules = []
+
+# Paths to skip during recursive workspace scans
+exclude_paths = ["target", ".git"]
+
+[rules.ARK-STOR-002]
+severity = "error"
+
+[rules.ARK-STOR-006]
+severity = "error"
+"#
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_toml_template_parses_cleanly() {
+        let result = SorarkConfig::from_toml_str(SorarkConfig::strict_toml_template(), "<test>");
+        assert!(
+            result.is_ok(),
+            "strict_toml_template failed to parse: {result:?}"
+        );
+        let config = result.unwrap();
+        assert!(config.fail_on_warnings);
+        let ark_stor_002 = config.rule_override("ARK-STOR-002");
+        assert!(ark_stor_002.is_some());
+        assert_eq!(ark_stor_002.unwrap().severity, Some(Severity::Error));
+        let ark_stor_006 = config.rule_override("ARK-STOR-006");
+        assert!(ark_stor_006.is_some());
+        assert_eq!(ark_stor_006.unwrap().severity, Some(Severity::Error));
+    }
 }

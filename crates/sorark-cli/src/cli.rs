@@ -5,6 +5,27 @@ use clap::{Parser, Subcommand};
 use sorark_ir::Severity;
 use std::path::PathBuf;
 
+/// Initialization profile controlling which `sorark.toml` template is emitted.
+#[derive(clap::ValueEnum, Clone, Debug, Default)]
+pub enum InitProfile {
+    /// Balanced defaults suitable for most projects.
+    #[default]
+    Balanced,
+    /// Strict profile that elevates key rules to errors and enables `fail_on_warnings`.
+    Strict,
+}
+
+/// Severity threshold for the `--fail-on-severity` flag.
+#[derive(clap::ValueEnum, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FailOnSeverity {
+    /// Fail on any diagnostic (info, warning, or error).
+    Info,
+    /// Fail on warning-level or error-level diagnostics.
+    Warning,
+    /// Fail only on error-level diagnostics.
+    Error,
+}
+
 /// Top-level CLI parser for `sorark`.
 #[derive(Debug, Parser)]
 #[command(
@@ -21,6 +42,11 @@ pub struct Cli {
     /// Treat warning-level diagnostics as non-zero exit code failures.
     #[arg(long, global = true)]
     pub deny_warnings: bool,
+
+    /// Exit with a non-zero code if any diagnostic at or above this severity level exists.
+    /// `--deny-warnings` is equivalent to `--fail-on-severity warning`.
+    #[arg(long, global = true, value_enum)]
+    pub fail_on_severity: Option<FailOnSeverity>,
 
     /// Subcommand to execute.
     #[command(subcommand)]
@@ -55,6 +81,10 @@ pub enum Commands {
         /// Emit a unified diff patch suggesting `extend_ttl` insertions for `ARK-STOR-002` findings.
         #[arg(long)]
         suggest_patch: bool,
+
+        /// Exclude paths matching any of these patterns from the scan (repeatable).
+        #[arg(long, value_name = "PATTERN")]
+        exclude: Vec<String>,
     },
 
     /// Check storage-layout (`ScMap`/`ScVec`) and ABI upgrade safety between two contract versions (`v1` vs `v2`).
@@ -118,5 +148,9 @@ pub enum Commands {
         /// Overwrite existing configuration file if present.
         #[arg(long)]
         force: bool,
+
+        /// Configuration profile to use (`balanced` or `strict`).
+        #[arg(long, value_enum, default_value_t = InitProfile::Balanced)]
+        profile: InitProfile,
     },
 }
